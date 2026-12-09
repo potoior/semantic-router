@@ -1671,6 +1671,27 @@ func TestLFUPolicyOptimized(t *testing.T) {
 	policy.OnRemove(1, "req-1")
 }
 
+// TestLFUEvictAcrossFrequencyGap verifies that Evict finds the lowest occupied
+// bucket when OnRemove empties the minimum-frequency bucket and leaves the
+// cached minimum stale by more than the probe window, and that it reports -1
+// once the policy is empty. Regression coverage for #8280.
+func TestLFUEvictAcrossFrequencyGap(t *testing.T) {
+	policy := NewLFUPolicy()
+	policy.OnInsert(0, "hot")
+	policy.OnInsert(1, "cold")
+	for i := 0; i < 1001; i++ {
+		policy.OnAccess(0, "hot")
+	}
+	policy.OnRemove(1, "cold")
+
+	if got := policy.Evict(); got != 0 {
+		t.Fatalf("only the hot entry remains: got %d, want 0", got)
+	}
+	if got := policy.Evict(); got != -1 {
+		t.Fatalf("policy is empty: got %d, want -1", got)
+	}
+}
+
 // TestExpirationHeapOperations tests all ExpirationHeap operations
 func TestExpirationHeapOperations(t *testing.T) {
 	now := time.Now()

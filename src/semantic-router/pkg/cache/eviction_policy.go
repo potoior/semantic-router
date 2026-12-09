@@ -405,27 +405,43 @@ func (p *LFUPolicy) SelectVictim(entries []CacheEntry) int {
 	return node.entryIndex
 }
 
+// lowestOccupiedFreq returns the frequency of the lowest non-empty bucket at
+// or after start. The bounded probe covers the common case where the cached
+// minimum is stale by a small gap. When no bucket in that window is occupied,
+// an exact scan over live nodes keeps a larger frequency gap from hiding the
+// remaining entries. minFreq is always a lower bound on the true minimum
+// because OnRemove and Evict never advance it, so scanning upward from start
+// cannot skip an occupied bucket.
+//
+// Callers must hold p.mu.
+func (p *LFUPolicy) lowestOccupiedFreq(start int64) (int64, bool) {
+	for f := start; f <= start+1000; f++ {
+		if b, ok := p.freqBucket[f]; ok && !b.isEmpty() {
+			return f, true
+		}
+	}
+	found := false
+	var lowest int64
+	for _, node := range p.nodeMap {
+		if !found || node.freq < lowest {
+			found = true
+			lowest = node.freq
+		}
+	}
+	return lowest, found
+}
+
 func (p *LFUPolicy) Evict() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	bucket, ok := p.freqBucket[p.minFreq]
-	if !ok || bucket.isEmpty() {
-		found := false
-		for f := p.minFreq; f <= p.minFreq+1000; f++ {
-			if b, ok := p.freqBucket[f]; ok && !b.isEmpty() {
-				bucket = b
-				p.minFreq = f
-				found = true
-				break
-			}
-		}
-		if !found || bucket == nil || bucket.isEmpty() {
-			return -1
-		}
+	f, ok := p.lowestOccupiedFreq(p.minFreq)
+	if !ok {
+		return -1
 	}
+	p.minFreq = f
 
-	node := bucket.removeLast()
+	node := p.freqBucket[f].removeLast()
 	if node == nil {
 		return -1
 	}
